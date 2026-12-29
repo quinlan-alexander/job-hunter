@@ -1,0 +1,11 @@
+# Never upload your API key or your personal job data to GitHub
+.env
+jobs.db
+employer_index.json
+.venv/
+__pycache__/
+# Your resume stays private too
+*.docx
+*.pdf
+master_resume.md
+tailored/

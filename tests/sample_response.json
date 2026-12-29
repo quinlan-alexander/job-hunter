@@ -1,0 +1,45 @@
+{
+  "status": "OK",
+  "request_id": "test-request",
+  "data": {
+    "cursor": "next-page-token",
+    "jobs": [
+      {
+        "job_id": "test-job-1",
+        "job_title": "Data Engineer",
+        "employer_name": "Example Data Co",
+        "job_publisher": "LinkedIn",
+        "job_apply_link": "https://example.com/apply/1",
+        "job_description": "FAKE TEST POSTING.\nPay: $120,000 - $150,000 a year.\nBuild pipelines in Python and SQL.",
+        "job_is_remote": false,
+        "job_posted_at": "1 day ago",
+        "job_posted_at_datetime_utc": "2026-11-23T10:00:00.000Z",
+        "job_location": "Los Angeles, CA",
+        "job_city": "Los Angeles",
+        "job_state": "California",
+        "job_min_salary": 120000,
+        "job_max_salary": 150000,
+        "job_salary_period": "YEAR",
+        "job_highlights": {
+          "Qualifications": ["3+ years writing SQL", "Python for data pipelines"],
+          "Responsibilities": ["Build and maintain ETL pipelines"],
+          "Benefits": ["Health insurance"]
+        },
+        "required_technologies": ["Python", "SQL", "Snowflake"],
+        "preferred_technologies": "dbt, Airflow",
+        "required_experience_years": 3,
+        "seniority_level": "Mid"
+      },
+      {
+        "job_id": "test-job-2",
+        "job_title": "Analytics Engineer",
+        "employer_name": "Sample Analytics Inc",
+        "job_city": "Pasadena",
+        "job_state": "CA",
+        "job_is_remote": true,
+        "job_highlights": [],
+        "job_posted_at_datetime_utc": "2026-11-21T08:00:00.000Z"
+      }
+    ]
+  }
+}
