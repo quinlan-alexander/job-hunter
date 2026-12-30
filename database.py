@@ -54,6 +54,18 @@ TABLES = """
         applied_at   TEXT,
         updated_at   TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS resume_requests (
+        request_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id        TEXT NOT NULL,
+        note          TEXT,
+        status        TEXT NOT NULL,  -- Waiting, Writing, Draft, Approved, Discarded, Failed
+        draft         TEXT,           -- the wording, as JSON
+        word_file     BYTEA,          -- copied to files only when you approve
+        problem       TEXT,           -- why it failed
+        requested_at  TEXT NOT NULL,
+        updated_at    TEXT NOT NULL
+    );
 """
 # Online only: the host doesn't keep files, so resumes are stored next to the jobs (see cloud.py)
 FILES_TABLE = """
@@ -122,7 +134,7 @@ def create_online_tables(url):
     try:
         with connect() as cursor:
             cursor.execute(TABLES.replace("INTEGER PRIMARY KEY AUTOINCREMENT",
-                                          "INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY") + FILES_TABLE)
+                                          "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY") + FILES_TABLE)
     except psycopg.OperationalError as error:
         raise ConnectionProblem("Couldn't reach the online database. Check DATABASE_URL, or try again in a minute.") \
             from error

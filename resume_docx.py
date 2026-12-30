@@ -98,8 +98,20 @@ def resumes_for(job, folder=None):
     return sorted(files, key=lambda path: path.stat().st_mtime, reverse=True)
 
 
-def save_resume(result, master, job, folder=None):
-    """Save the finished resume and return its path. Never overwrites an earlier one."""
+def new_path(job, folder=None):
+    """A file name for this job's next resume that isn't taken yet."""
+    folder = folder or OUTPUT_FOLDER
+    name = file_label(job)
+    path = folder / f"{date.today():%Y%m%d}_{name}.docx"
+    copy_number = 2
+    while path.exists():
+        path = folder / f"{date.today():%Y%m%d}_{name}_{copy_number}.docx"
+        copy_number += 1
+    return path
+
+
+def build(result, master):
+    """The finished resume as a Word document that isn't saved anywhere yet."""
     if result["problems"]:
         raise ValueError("This draft failed the fact checks, so it can't be saved.")
     template = matching.find_resume_file()
@@ -107,14 +119,13 @@ def save_resume(result, master, job, folder=None):
         raise ValueError("Put your resume (.docx) in the job-hunter folder first.")
     document = Document(template)
     fill_resume(document, result, master)
+    return document
 
-    folder = folder or OUTPUT_FOLDER
-    folder.mkdir(exist_ok=True)
-    name = file_label(job)
-    path = folder / f"{date.today():%Y%m%d}_{name}.docx"
-    copy_number = 2
-    while path.exists():
-        path = folder / f"{date.today():%Y%m%d}_{name}_{copy_number}.docx"
-        copy_number += 1
+
+def save_resume(result, master, job, folder=None):
+    """Save the finished resume and return its path. Never overwrites an earlier one."""
+    document = build(result, master)
+    path = new_path(job, folder)
+    path.parent.mkdir(exist_ok=True)
     document.save(path)
     return path

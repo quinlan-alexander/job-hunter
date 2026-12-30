@@ -16,6 +16,7 @@ Try it:   python tailor.py        lists your best saved jobs
 
 import re
 import sys
+from functools import partial
 
 import anthropic
 from pydantic import BaseModel, ValidationError
@@ -154,14 +155,26 @@ def check_draft(draft, master):
 
 # ---------- The AI call ----------
 
-def build_message(job, master, problems=()):
-    """What Claude sees: the facts, the numbered bullets and the posting."""
+def instructions():
+    limits = " and ".join(f"1 to {most} from {job_name}" if most > 1 else f"1 from {job_name}"
+                          for job_name, most in MAX_BULLETS.items())
+    return INSTRUCTIONS.format(summary=MAX_SUMMARY_LENGTH, bullet=MAX_BULLET_LENGTH, limits=limits)
+
+
+def build_message(job, master, problems=(), note="", previous=None):
+    """What Claude sees: the facts, the numbered bullets, the posting, and any change you asked for."""
     numbered = "\n".join(f"{b['id']}. [{b['job']} / {b['project']}] {b['text']}" for b in master["bullets"])
     posting = "\n".join([job["title"], job["company"], *job["qualifications"], *job["responsibilities"],
                          job["description"]])
     message = (f"<master_resume>\n{master['text']}\n</master_resume>\n\n"
                f"<approved_bullets>\n{numbered}\n</approved_bullets>\n\n"
                f"<job_posting>\n{posting}\n</job_posting>")
+    if note:
+        if previous:
+            bullets = "\n".join(f"{b['id']}. {b['text']}" for b in previous["bullets"])
+            message += f"\n\n<previous_version>\n{previous['summary']}\n{bullets}\n</previous_version>"
+        message += ("\n\nThe applicant asked for this. Follow it as far as the master resume's facts allow:\n"
+                    f"<applicant_note>\n{note}\n</applicant_note>")
     if problems:
         message += ("\n\nAn earlier draft was rejected for these reasons. Avoid them:\n"
                     + "\n".join(f"- {problem}" for problem in problems))
@@ -170,14 +183,12 @@ def build_message(job, master, problems=()):
 
 def ask_claude(job, master, problems=(), client=None):
     """One API request. Returns (draft, cost in dollars)."""
-    limits = " and ".join(f"1 to {most} from {job_name}" if most > 1 else f"1 from {job_name}"
-                          for job_name, most in MAX_BULLETS.items())
     try:
         client = client or anthropic.Anthropic()
         response = client.messages.parse(
             model=MODEL,
             max_tokens=16000,
-            system=INSTRUCTIONS.format(summary=MAX_SUMMARY_LENGTH, bullet=MAX_BULLET_LENGTH, limits=limits),
+            system=instructions(),
             messages=[{"role": "user", "content": build_message(job, master, problems)}],
             output_config={"effort": "medium"},
             output_format=TailoredResume,
@@ -204,15 +215,17 @@ def ask_claude(job, master, problems=(), client=None):
     return response.parsed_output, cost
 
 
-def tailor_resume(job, master, client=None):
+def tailor_resume(job, master, client=None, ask=None):
     """Draft a resume for one job, with one retry if the checks fail.
 
+    ask(job, master, problems) returns (draft, cost). Without one, it's the paid API (see ask_claude).
     Returns a dictionary. When "problems" isn't empty, the draft was rejected: don't use it.
     """
-    draft, cost = ask_claude(job, master, client=client)
+    ask = ask or partial(ask_claude, client=client)
+    draft, cost = ask(job, master)
     problems = check_draft(draft, master)
     if problems:
-        draft, second_cost = ask_claude(job, master, problems, client=client)
+        draft, second_cost = ask(job, master, problems)
         cost += second_cost
         problems = check_draft(draft, master)
 

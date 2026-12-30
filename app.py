@@ -7,6 +7,7 @@ Step 3: the cert check shows which jobs a certification would help with (see cer
 Step 5: searches also cover jobs on employers' own sites (see employer_jobs.py).
 Results show as cards, which suit a phone, or as a table.
 Step 4: read a job's tailored resume and mark the job Applied or Skipped (see database.py).
+Step 8: ask for a tailored resume, then approve or discard the draft (see resume_requests.py and writer.py).
 """
 
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,7 @@ import job_titles
 import jobs_api
 import matching
 import resume_docx
+import resume_requests
 import search
 
 st.set_page_config(page_title="Job Hunter", page_icon="🔎", layout="wide")
@@ -89,8 +91,9 @@ def posted_ago(job):
 
 def job_status(job, marked):
     """What you marked the job as. If you haven't, it's Tailored once it has a resume, and New before that."""
-    if job["job_id"] in marked:
-        return marked[job["job_id"]]["status"]
+    status = marked.get(job["job_id"], {}).get("status")
+    if status and status not in VIEWS["To review"]:
+        return status
     return "Tailored" if resume_docx.resumes_for(job) else "New"
 
 
@@ -123,6 +126,33 @@ def mark(job, status):
     """Runs when you click a status button, before the page redraws."""
     database.save_status(job["job_id"], status, st.session_state.get(f"resume_{job['job_id']}"))
     st.session_state["just_marked"] = f"Marked {headline(job)} as {status.lower()}"
+
+
+def ask_for_resume(job):
+    resume_requests.add(job["job_id"], st.session_state.get(f"note_{job['job_id']}") or "")
+    st.session_state["just_marked"] = "Requested. Your computer will write it the next time it checks."
+
+
+def approve_draft(job, request_id):
+    name = resume_requests.approve(request_id, job)
+    st.session_state["just_marked"] = f"Approved. Saved as {name}" if name else "That draft was already handled."
+
+
+def discard_draft(request_id):
+    resume_requests.discard(request_id)
+    st.session_state["just_marked"] = "Draft discarded"
+
+
+def request_label(job_id):
+    """What a card says about a resume you asked for."""
+    entry = requested.get(job_id)
+    if not entry:
+        return ""
+    if entry["latest"]["status"] in resume_requests.IN_PROGRESS:
+        return "✍️ Resume requested"
+    if entry["drafts"]:
+        return "📝 Draft ready"
+    return "⚠️ Resume not written" if entry["latest"]["status"] == "Failed" else ""
 
 
 @st.cache_data(ttl="12h", show_spinner=False)
@@ -220,10 +250,12 @@ if "just_marked" in st.session_state:
     st.toast(st.session_state.pop("just_marked"))
 
 marked = database.applications()
+requested = resume_requests.by_job()
 jobs = without_reposts(jobs, marked)
 statuses = {job["job_id"]: job_status(job, marked) for job in jobs}
-# Never hide a job you've marked or have a resume for
-teasers = [job for job in jobs if matching.is_teaser(job) and statuses[job["job_id"]] == "New"] if hide_teasers else []
+# Never hide a job you've marked, or have or asked for a resume for
+untouched = {job_id for job_id, status in statuses.items() if status == "New" and not request_label(job_id)}
+teasers = [job for job in jobs if matching.is_teaser(job) and job["job_id"] in untouched] if hide_teasers else []
 jobs = [job for job in jobs if job not in teasers]
 if not jobs:
     st.warning(f"All {len(teasers)} jobs found have almost no description. "
@@ -241,7 +273,7 @@ if not jobs:
 # Score every job against your skills (None when there's no file to read them from)
 matches = [matching.match_job(job, my_skills, my_years) if skills_file else None for job in jobs]
 rows = list(zip(jobs, matches))
-long_shots = [row for row in rows if row[1] and is_long_shot(row[1]) and statuses[row[0]["job_id"]] == "New"]
+long_shots = [row for row in rows if row[1] and is_long_shot(row[1]) and row[0]["job_id"] in untouched]
 if not options.toggle("Show long shots", key="long_shots",
                       help=f"Jobs below a {LONG_SHOT_BELOW}% match, or senior and lead titles above your level."):
     rows = [row for row in rows if row not in long_shots]
@@ -287,7 +319,67 @@ if sort_by == "Biggest cert gain":
         return points if points is not None else -1  # jobs with no score go last
     rows.sort(key=cert_gain, reverse=True)
 
+# Drafts first, because they're waiting for you
+rows.sort(key=lambda row: not requested.get(row[0]["job_id"], {}).get("drafts"))
+
 # ---------- One job's details ----------
+
+def show_checklist(job, resume_text):
+    """How many of the posting's requirements this resume meets."""
+    items = resume_requests.checklist(job, resume_text, my_years)
+    if not items:
+        st.caption("This posting doesn't list requirements the app can check.")
+        return
+    st.markdown(f"**Meets {sum(met for _, met, _ in items)} of {len(items)} requirements**")
+    for heading, wanted in (("Must-haves", True), ("Nice-to-haves", False)):
+        marks = [f"{'✅' if met else '❌'} {name}" for name, met, is_must in items if is_must == wanted]
+        if marks:
+            st.markdown(safe_markdown(f"{heading}: " + " · ".join(marks)))
+
+
+def show_draft(job, request):
+    """A draft with what changed from your approved wording, and the two ways to finish it."""
+    draft, number = request["draft"], request["request_id"]
+    with st.container(border=True):
+        written = datetime.fromisoformat(request["requested_at"]).astimezone()
+        st.markdown(f"**📝 Draft to review** · requested {written:%b %d, %I:%M %p}")
+        if request["note"]:
+            st.caption(safe_markdown(f"You asked: {request['note']}"))
+        lines = [("Summary", draft["summary"], draft["was_summary"])]
+        lines += [("Bullet", bullet["text"], bullet["was"]) for bullet in draft["bullets"]]
+        show_checklist(job, "\n".join([text for _, text, _ in lines] + draft["skills"]))
+        for kind, text, was in lines:
+            st.markdown(f"**{kind}:** {safe_markdown(text)}")
+            st.caption("Same as your approved wording" if text == was else safe_markdown(f"Was: {was}"))
+        st.markdown("**Skills:** " + safe_markdown(", ".join(draft["skills"])))
+        with st.container(horizontal=True):
+            if st.button("Approve", key=f"approve_{number}", type="primary", width="stretch",
+                         on_click=approve_draft, args=(job, number)):
+                st.rerun()
+            if st.button("Discard", key=f"discard_{number}", width="stretch",
+                         on_click=discard_draft, args=(number,)):
+                st.rerun()
+
+
+def show_tailoring(job):
+    """Drafts waiting for you, then the way to ask for one."""
+    job_id = job["job_id"]
+    entry = requested.get(job_id, {"latest": None, "drafts": []})
+    latest = entry["latest"]
+    if latest and latest["status"] in resume_requests.IN_PROGRESS:
+        st.info(latest["problem"] or ("Being written now. Check back in a few minutes." if latest["status"] == "Writing"
+                                      else "Waiting for your computer, which checks every 15 minutes while it's on."))
+    elif latest and latest["status"] == "Failed":
+        st.warning(safe_markdown(f"The last resume wasn't written. {latest['problem']}"))
+    for request in entry["drafts"]:
+        show_draft(job, request)
+    if not latest or latest["status"] not in resume_requests.IN_PROGRESS:
+        st.text_input("What should it focus on? (optional)", key=f"note_{job_id}", max_chars=300,
+                      placeholder="Example: focus more on SQL")
+        if st.button("Write a new draft" if entry["drafts"] else "Tailor my resume", key=f"tailor_{job_id}",
+                     on_click=ask_for_resume, args=(job,), width="stretch"):
+            st.rerun()
+
 
 def show_details(job, match):
     """Everything about one job, in the order you'd use it: does it fit, the resume, apply, mark it."""
@@ -328,12 +420,13 @@ def show_details(job, match):
         sent = record.get("resume_file")
         chosen = st.selectbox("Resume for this job", names, index=names.index(sent) if sent in names else 0,
                               key=f"resume_{job_id}", help="Newest first. Marking the job Applied records this file.")
+        resume_text = matching.read_resume(resumes[chosen])
+        show_checklist(job, resume_text)
         with st.expander("Read this resume"):
-            st.markdown(safe_markdown(matching.read_resume(resumes[chosen])))
+            st.markdown(safe_markdown(resume_text))
         st.download_button("Download Word file", resumes[chosen].read_bytes(), file_name=chosen, on_click="ignore",
                            width="stretch")
-    else:
-        st.caption("No tailored resume yet. Ask Claude Code to write one for this job.")
+    show_tailoring(job)
 
     st.markdown("#### Apply")
     if job["apply_link"]:
@@ -373,6 +466,7 @@ def show_card(job, match):
     level = match["level"] if match and match["level"] != "Good fit" else ""
     new = "🆕 New today" if statuses[job_id] == "New" and is_new_today(job) else ""
     status = {"Tailored": "Resume ready", "New": ""}.get(statuses[job_id], statuses[job_id])
+    request = request_label(job_id)
     cert = f"{with_cert[job_id]}% with cert" if with_cert.get(job_id) is not None else ""
 
     def line(*parts):
@@ -380,7 +474,7 @@ def show_card(job, match):
 
     with st.container(border=True, gap="small"):
         st.markdown(f"**{safe_markdown(job['title'])}**  \n{line(job['company'], job['location'])}")
-        st.markdown(f"**{score}**" + (" · " + line(new, cert, level, status) if new or cert or level or status else ""))
+        st.markdown(f"**{score}**" + (" · " + line(new, cert, level, request, status) if new or cert or level or request or status else ""))
         st.caption(line(format_salary(job), posted_ago(job)))
         with st.container(horizontal=True):
             if st.button("Open", key=f"open_{job_id}", type="primary", width="stretch"):
@@ -411,7 +505,7 @@ table = pd.DataFrame([
         "Match": match["score"] if match else None,
         **({"With cert": with_cert[job["job_id"]],
             "Gain": cert_check.gain(match["score"], with_cert[job["job_id"]])} if show_cert_summary else {}),
-        "Status": statuses[job["job_id"]],
+        "Status": request_label(job["job_id"]) or statuses[job["job_id"]],
         "Title": job["title"],
         "Company": job["company"],
         "Level": match["level"] if match else "",

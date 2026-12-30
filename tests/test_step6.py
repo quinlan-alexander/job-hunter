@@ -54,7 +54,7 @@ class OnPostgres:
         self.addCleanup(patcher.stop)
         database.create_tables()
         with database.connect() as cursor:
-            cursor.execute("TRUNCATE searches, jobs, applications, files")
+            cursor.execute("TRUNCATE searches, jobs, applications, files, resume_requests")
         st.cache_data.clear()
         super().setUp()
 

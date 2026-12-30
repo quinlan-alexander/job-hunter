@@ -66,6 +66,17 @@ your resume and which certifications would help. A later step adds a tailored re
 - Asking Claude Code to write a resume needs no API key. Running `tailor.py` yourself uses the paid Claude API: put `ANTHROPIC_API_KEY` in `.env` (see `.env.example`).
 - Your name and contact details are never sent.
 
+## Tailor my resume
+
+- In a job, **Tailor my resume** saves a request. Your computer checks for requests every 15 minutes while you're
+  signed in and it's awake, writes up to 3, and puts each draft in the app. To write them right away, double-click
+  `write_resumes.bat`.
+- Read each draft, then **Approve** or **Discard** it. It becomes a Word file in your resumes only once approved.
+- It uses Claude Code and counts toward your Claude plan's limits, not the paid API. At the limit, requests wait.
+  Keep extra paid usage turned off in your Claude settings so going over can't cost money.
+- `schedule_writer.ps1` sets up the 15-minute check, and says how to remove it. `writer.log` shows what happened.
+- If Claude Code gets signed out, requests fail with a message. Open Claude Code, run `/login`, and ask again.
+
 ## Morning search
 
 - `python morning.py` runs the day's title sets (see `job_titles.py`) for Los Angeles, 25 miles, plus employers' sites.
@@ -158,6 +169,10 @@ Your browser opens at http://localhost:8501. To stop the app, press `Ctrl+C` in 
 | `certs.py` | The list of certs and the skills each one proves |
 | `employer_jobs.py` | Step 5: finds jobs on employers' own sites |
 | `tailor.py` | Step 4: drafts a resume for a job and checks it against your facts |
+| `resume_requests.py` | Tracks each resume you ask for, from request to approval |
+| `writer.py` | Writes the requested resumes on your computer, using your Claude plan |
+| `write_resumes.bat` | Double-click to write waiting resumes now |
+| `schedule_writer.ps1` | Sets up the 15-minute check in Windows |
 | `resume_facts.py` | Reads `master_resume.md` |
 | `resume_docx.py` | Puts a draft into a copy of your Word resume |
 | `master_resume.md` | Your confirmed facts and approved bullets (private) |
