@@ -53,7 +53,7 @@ your resume and which certifications would help. A later step adds a tailored re
 
 - The app opens on your saved jobs. Pick one to read or download its tailored resume, then mark it
   **Applied** or **Skipped**. Marking it Applied records the date and the exact resume you sent.
-- **Show** switches between jobs to review, applied, skipped, and all.
+- **Show** follows a job through the steps: To review, Drafts, Ready to apply, Applied (or Skipped).
 - Jobs show as cards that fit a phone. **Sort and layout** switches to the table, and shows long shots
   (below a 50% match, or titles above your level), which are hidden at first.
 - Pay comes from the listing, or from the description when the listing leaves it out.

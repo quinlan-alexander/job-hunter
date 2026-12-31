@@ -8,10 +8,12 @@ from streamlit.testing.v1 import AppTest
 os.environ["DATABASE_URL"] = ""
 
 
-def open_app(layout="Table", long_shots=True):
+def open_app(layout="Table", long_shots=True, view=None):
     app = AppTest.from_file("../app.py", default_timeout=30)
     app.session_state["layout"] = layout
     app.session_state["long_shots"] = long_shots
+    if view:
+        app.session_state["view"] = view
     return app.run()
 
 

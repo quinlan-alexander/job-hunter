@@ -81,8 +81,8 @@ class RequestTests(test_step4.WordFileTests):
     def latest(self, job_id=None):
         return resume_requests.by_job()[job_id or self.id]["latest"]
 
-    def open_app(self, layout="Table"):
-        app = open_app(layout)
+    def open_app(self, layout="Table", view="All"):
+        app = open_app(layout, view=view)
         self.assertFalse(app.exception)
         return app
 
@@ -114,24 +114,24 @@ class RequestTests(test_step4.WordFileTests):
         self.assertEqual(len(ready), 1)
         self.assertIn("Built a hub loading 10 Snowflake tables", test_step4.matching.read_resume(ready[0]))
         self.assertEqual(dict(zip(app.dataframe[0].value["Title"], app.dataframe[0].value["Status"]))["Data Engineer"],
-                         "Tailored")
+                         "Resume ready")
 
-    def test_cards_show_the_draft_first(self):
+    def test_drafts_have_their_own_view(self):
         other = self.jobs[1]["job_id"]
         resume_requests.add(other)
         self.write(reply(test_step4.draft()))
-        app = self.open_app("Cards")
+        app = self.open_app("Cards", "Drafts")
         self.assertIn("Draft ready", self.text(app))
         click(app, "Open")
         self.assertIn("Draft to review", self.text(app))
         click(app, "Discard")
         self.assertEqual(self.latest(other)["status"], "Discarded")
-        self.assertNotIn("Draft ready", self.text(self.open_app("Cards")))
+        self.assertIn("No drafts to review", self.text(self.open_app("Cards", "Drafts")))
 
     def test_a_failed_approve_says_so_and_can_be_retried(self):
         resume_requests.add(self.id)
         self.write(reply(test_step4.draft()))
-        app = self.open_app("Cards")
+        app = self.open_app("Cards", "Drafts")
         click(app, "Open")
         # What happened online: the server was still running an older resume_docx.py after an update
         with mock.patch.object(resume_docx, "new_path", side_effect=AttributeError("new_path")), \
@@ -150,7 +150,7 @@ class RequestTests(test_step4.WordFileTests):
         os.utime(older, (1, 1))
         resume_requests.add(self.id)
         self.write(reply(test_step4.draft()))
-        app = self.open_app("Cards")
+        app = self.open_app("Cards", "Drafts")
         click(app, "Open")
         click(app, "Approve")
         newest = resume_docx.resumes_for(self.job)[0].name
@@ -165,12 +165,13 @@ class RequestTests(test_step4.WordFileTests):
         for job in self.jobs[:2]:
             resume_requests.add(job["job_id"])
             self.write(reply(test_step4.draft()))
-        app = self.open_app()
+        app = self.open_app(view="Drafts")
         opened = app.subheader[-1].value
         click(app, "Approve")
         self.assertEqual(app.subheader[-1].value, opened)
         self.assertNotIn("Approve", [button.label for button in app.button])  # not the other job's draft
-        self.assertIn("Tailored", list(app.dataframe[0].value["Status"])[1])  # ready resumes sit right below drafts
+        self.assertEqual(next(w for w in app.segmented_control if w.label == "Show").value, "Ready to apply")
+        self.assertEqual(list(app.dataframe[0].value["Status"]), ["Resume ready"])
 
     def test_false_claims_never_become_a_draft(self):
         bad = reply(test_step4.draft(bullets=[(1, "Loaded 950,000 records"), (4, "Handled ETL")]))

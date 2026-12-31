@@ -105,7 +105,7 @@ class CloudTests(OnPostgres, unittest.TestCase):
         database.save_jobs([self.job])
 
         host = self.on(self.host)
-        app = open_app("Cards")
+        app = open_app("Cards", view="Ready to apply")
         self.assertFalse(app.exception)
         self.assertEqual((host / "master_resume.md").read_bytes(), (pc / "master_resume.md").read_bytes())
         self.assertEqual(resume_docx.resumes_for(self.job)[0].name, f"20260101_{label}_2.docx")  # newest first

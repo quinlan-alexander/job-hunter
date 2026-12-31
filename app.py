@@ -45,8 +45,8 @@ except database.ConnectionProblem as problem:
 
 CARDS_AT_A_TIME = 10
 LONG_SHOT_BELOW = 50  # match %
-STATUSES = ["New", "Tailored", "Applied", "Skipped"]
-VIEWS = {"To review": ["New", "Tailored"], "Applied": ["Applied"], "Skipped": ["Skipped"], "All": STATUSES}
+FINISHED = ["Applied", "Skipped"]
+VIEWS = ["To review", "Drafts", "Ready to apply", *FINISHED, "All"]
 
 # Your skills: read on every rerun, so saving a new version of the file updates the scores right away
 my_skills, skills_file = matching.load_my_skills()
@@ -93,17 +93,40 @@ def posted_ago(job):
 def job_status(job, marked):
     """What you marked the job as. If you haven't, it's Tailored once it has a resume, and New before that."""
     status = marked.get(job["job_id"], {}).get("status")
-    if status and status not in VIEWS["To review"]:
+    if status in FINISHED:
         return status
     return "Tailored" if resume_docx.resumes_for(job) else "New"
 
 
+def view_of(job_id):
+    """The one view a job belongs in, following it from new to applied."""
+    if statuses[job_id] in FINISHED:
+        return statuses[job_id]
+    if requested.get(job_id, {}).get("drafts"):
+        return "Drafts"
+    return "Ready to apply" if statuses[job_id] == "Tailored" else "To review"
+
+
+def status_label(job_id):
+    return "Resume ready" if statuses[job_id] == "Tailored" else statuses[job_id]
+
+
+def view_label(view):
+    """Counts on the two views that are waiting for you."""
+    if view not in ("Drafts", "Ready to apply"):
+        return view
+    return f"{view} ({sum(view_of(job['job_id']) == view for job in jobs)})"
+
+
 def without_reposts(jobs, marked):
-    """Sites repost the same job under new ids. Keep the one you marked, or the one that says the most."""
+    """Sites repost the same job under new ids. Keep the one you marked or asked for a resume for,
+    or the one that says the most."""
     best = {}
     for job in jobs:
         key = tuple(employer_jobs.simplify(job[part]) for part in ("title", "company", "location"))
-        rank = (job["job_id"] in marked, len(job["description"]))
+        job_id = job["job_id"]
+        rank = (marked.get(job_id, {}).get("status") in FINISHED, bool(requested.get(job_id, {}).get("drafts")),
+                job_id in marked, job_id in requested, len(job["description"]))
         if key not in best or rank > best[key][0]:
             best[key] = (rank, job)
     return [job for _, job in best.values()]
@@ -145,12 +168,14 @@ def finish_click():
 def mark(job, status):
     """Runs when you click a status button, before the page redraws."""
     database.save_status(job["job_id"], status, st.session_state.get(f"resume_{job['job_id']}"))
-    st.session_state["just_marked"] = f"Marked {headline(job)} as {status.lower()}"
+    done = f"Marked {headline(job)} as {status.lower()}." if status in FINISHED else f"Moved {headline(job)} back."
+    st.session_state["just_marked"] = (done, job["job_id"])
 
 
 def ask_for_resume(job):
     resume_requests.add(job["job_id"], st.session_state.get(f"note_{job['job_id']}") or "")
-    st.session_state["just_marked"] = "Requested. Your computer will write it the next time it checks."
+    st.session_state["just_marked"] = ("Requested. Your computer will write it the next time it checks, "
+                                       "and then it's under Drafts.", None)
 
 
 def approve_draft(job, request_id):
@@ -158,6 +183,7 @@ def approve_draft(job, request_id):
     name = resume_requests.approve(request_id, job)
     if name:
         st.session_state[f"resume_{job['job_id']}"] = name  # else an older resume you had picked stays picked
+        st.session_state["next_view"] = "Ready to apply"  # where the job is now, so closing it doesn't lose it
     st.session_state["approved"] = (f"Approved and saved as {name}. Next: download it, open the posting to apply, "
                                     "then mark the job as applied." if name else "That draft was already handled.")
     # The pop-up redraws without rerunning the whole page, so refresh what it shows
@@ -165,15 +191,15 @@ def approve_draft(job, request_id):
     requested.update(resume_requests.by_job())
 
 
-def discard_draft(request_id):
+def discard_draft(job, request_id):
     resume_requests.discard(request_id)
-    st.session_state["just_marked"] = "Draft discarded"
+    st.session_state["just_marked"] = ("Draft discarded.", job["job_id"])
 
 
 def request_label(job_id):
     """What a card says about a resume you asked for."""
     entry = requested.get(job_id)
-    if not entry:
+    if not entry or statuses[job_id] in FINISHED:
         return ""
     if entry["latest"]["status"] in resume_requests.IN_PROGRESS:
         return "✍️ Resume requested"
@@ -271,17 +297,23 @@ if jobs is None:
     st.stop()
 if not jobs:
     st.warning("No jobs found. Try a bigger radius, a longer 'Posted within', or different titles.")
-    st.stop()
-
-if "just_marked" in st.session_state:
-    st.toast(st.session_state.pop("just_marked"))
 
 marked = database.applications()
 requested = resume_requests.by_job()
+if from_search:
+    # A search shouldn't hide jobs you're already working on
+    found = {job["job_id"] for job in jobs}
+    jobs = jobs + [job for job in saved_jobs(database.jobs_version()) if job["job_id"] not in found
+                   and (job["job_id"] in requested or job_status(job, marked) != "New")]
+if not jobs:
+    st.stop()
 jobs = without_reposts(jobs, marked)
 statuses = {job["job_id"]: job_status(job, marked) for job in jobs}
+if "just_marked" in st.session_state:
+    message, moved = st.session_state.pop("just_marked")
+    st.toast(message + (f" It's now under {view_of(moved)}." if moved in statuses else ""), duration="long")
 # Never hide a job you've marked, or have or asked for a resume for
-untouched = {job_id for job_id, status in statuses.items() if status == "New" and not request_label(job_id)}
+untouched = {job_id for job_id, status in statuses.items() if status == "New" and job_id not in marked and not request_label(job_id)}
 teasers = [job for job in jobs if matching.is_teaser(job) and job["job_id"] in untouched] if hide_teasers else []
 jobs = [job for job in jobs if job not in teasers]
 if not jobs:
@@ -289,20 +321,42 @@ if not jobs:
                "Uncheck 'Hide listings with almost no description' to see them.")
     st.stop()
 
-view = st.segmented_control("Show", list(VIEWS), default="To review", required=True)
+if "next_view" in st.session_state:
+    st.session_state["view"] = st.session_state.pop("next_view")
+view = st.segmented_control("Show", VIEWS, default=None if "view" in st.session_state else "To review",
+                            required=True, format_func=view_label, key="view")
+
+# Drawn before anything can stop the page, because Streamlit forgets controls that aren't drawn
+show_cert_summary = bool(cert_name and skills_file)
 options = st.popover("Sort and layout")
 layout = options.segmented_control("Layout", ["Cards", "Table"], default="Cards", required=True, key="layout")
-jobs = [job for job in jobs if statuses[job["job_id"]] in VIEWS[view]]
+show_long_shots = options.toggle("Show long shots", key="long_shots",
+                                 help=f"Jobs below a {LONG_SHOT_BELOW}% match, or senior and lead titles above your level.")
+sort_options = ["Best match", "Newest"] + (["Biggest cert gain"] if show_cert_summary else [])
+# Set by hand because picking a cert changes the options, which would reset the choice
+if st.session_state.get("sort") not in sort_options:
+    st.session_state["sort"] = "Best match" if skills_file else "Newest"
+else:
+    st.session_state["sort"] = st.session_state["sort"]
+sort_by = options.radio("Sort by", sort_options, horizontal=True, key="sort")
+
+if view not in ("To review", "All"):
+    teasers = []  # they'd only ever be in those two
+jobs = [job for job in jobs if view in ("All", view_of(job["job_id"]))]
 if not jobs:
-    st.info(f"No jobs under {view}. Pick another view above, or search for more.")
+    if teasers:
+        st.info(f"{len(teasers)} hidden with almost no description. "
+                "Uncheck 'Hide listings with almost no description' to see them.")
+    st.info({"Drafts": "No drafts to review. Open a job and tap Tailor my resume to get one.",
+             "Ready to apply": "Nothing ready yet. Approve a draft and the job moves here."}
+            .get(view, f"No jobs under {view}. Pick another view above, or search for more."))
     st.stop()
 
 # Score every job against your skills (None when there's no file to read them from)
 matches = [matching.match_job(job, my_skills, my_years) if skills_file else None for job in jobs]
 rows = list(zip(jobs, matches))
 long_shots = [row for row in rows if row[1] and is_long_shot(row[1]) and row[0]["job_id"] in untouched]
-if not options.toggle("Show long shots", key="long_shots",
-                      help=f"Jobs below a {LONG_SHOT_BELOW}% match, or senior and lead titles above your level."):
+if not show_long_shots:
     rows = [row for row in rows if row not in long_shots]
     if not rows:
         st.info(f"All {len(long_shots)} jobs here are long shots. Turn on 'Show long shots' above to see them.")
@@ -310,7 +364,7 @@ if not options.toggle("Show long shots", key="long_shots",
 else:
     long_shots = []
 
-st.subheader(f"{len(rows)} jobs found" if from_search else f"{len(rows)} saved jobs")
+st.subheader(f"{len(rows)} job{'' if len(rows) == 1 else 's'}" + (" found" if from_search and view == "To review" else ""))
 hidden_note = [] if from_search else ["From earlier searches, so some may have closed"]
 hidden_note += [f"{len(long_shots)} long shots hidden"] if long_shots else []
 hidden_note += [f"{len(teasers)} hidden with almost no description"] if teasers else []
@@ -318,14 +372,9 @@ st.caption(" · ".join(st.session_state.get("notes", []) + hidden_note))
 
 # Step 3: if a cert is picked, score every job again as if you had it
 with_cert = {}
-if cert_name and skills_file:
+if show_cert_summary:
     for job, match in rows:
         with_cert[job["job_id"]] = cert_check.score_with_cert(job, my_skills, my_years, cert_name)
-    show_cert_summary = True
-else:
-    show_cert_summary = False
-
-if show_cert_summary:
     new_skills = sorted(set(CERTS[cert_name]["skills"]) - my_skills)
     naming = sum(cert_check.mentions_cert(job, cert_name) for job, _ in rows)
     pushed = sum(1 for job, match in rows
@@ -335,27 +384,15 @@ if show_cert_summary:
             f"{naming} of these {len(rows)} jobs name the cert, and it would push **{pushed}** of them "
             f"past a {GOOD_MATCH}% match.")
 
-sort_options = ["Best match", "Newest"] + (["Biggest cert gain"] if show_cert_summary else [])
-sort_by = options.radio("Sort by", sort_options, horizontal=True, index=0 if skills_file else 1)
+rows.sort(key=lambda row: row[0]["posted_utc"] or "", reverse=True)  # newest first, which also settles ties below
 if sort_by == "Best match" and skills_file:
-    # Jobs with no score go last; ties keep newest first
+    # Jobs with no score go last
     rows.sort(key=lambda row: row[1]["score"] if row[1]["score"] is not None else -1, reverse=True)
 if sort_by == "Biggest cert gain":
     def cert_gain(row):
         points = cert_check.gain(row[1]["score"], with_cert[row[0]["job_id"]])
         return points if points is not None else -1  # jobs with no score go last
     rows.sort(key=cert_gain, reverse=True)
-
-
-def next_step(row):
-    """Jobs waiting for you come first: drafts to review, then ready resumes to apply with."""
-    job_id = row[0]["job_id"]
-    if requested.get(job_id, {}).get("drafts"):
-        return 0
-    return 1 if statuses[job_id] == "Tailored" else 2
-
-
-rows.sort(key=next_step)
 
 # ---------- One job's details ----------
 
@@ -392,7 +429,7 @@ def show_draft(job, request):
                          on_click=try_to, args=(approve_draft, job, number)):
                 finish_click()
             if st.button("Discard", key=f"discard_{number}", width="stretch",
-                         on_click=try_to, args=(discard_draft, number)):
+                         on_click=try_to, args=(discard_draft, job, number)):
                 finish_click()
 
 
@@ -463,13 +500,14 @@ def show_details(job, match):
             st.markdown(safe_markdown(resume_text))
         st.download_button("Download Word file", resumes[chosen].read_bytes(), file_name=chosen, on_click="ignore",
                            width="stretch")
-    show_tailoring(job)
+    if statuses[job_id] not in FINISHED:  # move it back to review first, or the new draft would be hidden
+        show_tailoring(job)
 
     st.markdown("#### Apply")
     if job["apply_link"]:
         st.link_button("Open the posting ↗", job["apply_link"], type="primary", width="stretch")
     # The status is already saved by the time finish_click() runs
-    if statuses[job_id] in VIEWS["To review"]:
+    if statuses[job_id] not in FINISHED:
         if st.button("Mark as applied", on_click=try_to, args=(mark, job, "Applied"), key=f"applied_{job_id}",
                      width="stretch"):
             finish_click()
@@ -504,7 +542,7 @@ def show_card(job, match):
     score = f"{match['score']}% match" if match and match["score"] is not None else "No score"
     level = match["level"] if match and match["level"] != "Good fit" else ""
     new = "🆕 New today" if statuses[job_id] == "New" and is_new_today(job) else ""
-    status = {"Tailored": "Resume ready", "New": ""}.get(statuses[job_id], statuses[job_id])
+    status = "" if statuses[job_id] == "New" else status_label(job_id)
     request = request_label(job_id)
     cert = f"{with_cert[job_id]}% with cert" if with_cert.get(job_id) is not None else ""
 
@@ -519,7 +557,7 @@ def show_card(job, match):
             if st.button("Open", key=f"open_{job_id}", type="primary", width="stretch"):
                 # A pop-up, so closing it leaves you at the same place in the list
                 st.dialog(headline(job), width="large", on_dismiss="rerun")(show_details)(job, match)
-            if statuses[job_id] in VIEWS["To review"]:
+            if statuses[job_id] not in FINISHED:
                 st.button("Skip", key=f"skip_{job_id}", on_click=mark, args=(job, "Skipped"), width="stretch")
 
 
@@ -544,7 +582,7 @@ table = pd.DataFrame([
         "Match": match["score"] if match else None,
         **({"With cert": with_cert[job["job_id"]],
             "Gain": cert_check.gain(match["score"], with_cert[job["job_id"]])} if show_cert_summary else {}),
-        "Status": request_label(job["job_id"]) or statuses[job["job_id"]],
+        "Status": request_label(job["job_id"]) or status_label(job["job_id"]),
         "Title": job["title"],
         "Company": job["company"],
         "Level": match["level"] if match else "",
@@ -565,7 +603,7 @@ event = st.dataframe(
     hide_index=True,
     width="stretch",
     on_select="rerun",
-    selection_mode="single-row",
+    selection_mode="single-cell",  # a click anywhere on a row; "single-row" only accepts its small checkbox
     column_config={
         "Match": st.column_config.ProgressColumn("Match", min_value=0, max_value=100, format="%d%%",
                                                  help="Share of the job's skills you have. Must-haves "
@@ -586,13 +624,18 @@ if skills_file:
         st.dataframe(pd.DataFrame(cert_check.compare_certs([job for job, _ in rows], my_skills, my_years)),
                      hide_index=True, width="stretch")
 
-selected_rows = event.selection.rows
-if selected_rows:
-    job, match = rows[selected_rows[0]]
+selected = event.selection.cells
+last_view, last_job = st.session_state.get("table_job", (None, None))
+still_listed = [row for row in rows if row[0]["job_id"] == last_job]
+if selected:
+    job, match = rows[selected[0][0]]
+elif still_listed:
+    job, match = still_listed[0]  # any change to the table clears the selection, so stay on the job you had open
+elif last_view == view:
+    st.stop()  # the open job just moved; opening the next one in its place would invite a click on the wrong job
 else:
-    # Any change to the table clears the selection, so stay on the job you had open while it's still listed
-    job, match = next((row for row in rows if row[0]["job_id"] == st.session_state.get("table_job")), rows[0])
-st.session_state["table_job"] = job["job_id"]
+    job, match = rows[0]
+st.session_state["table_job"] = (view, job["job_id"])
 st.divider()
 st.subheader(headline(job))
 show_details(job, match)

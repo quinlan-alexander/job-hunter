@@ -17,6 +17,7 @@ import jobs_api
 import matching
 import resume_docx
 import resume_facts
+import resume_requests
 import tailor
 from app_helpers import click, open_app
 
@@ -235,8 +236,8 @@ class ReviewScreenTests(unittest.TestCase):
         self.jobs = [jobs_api.clean_job(raw) for raw in SAMPLE["data"]["jobs"]]
         database.save_jobs(self.jobs)
 
-    def open_app(self, layout="Table"):
-        app = open_app(layout)
+    def open_app(self, layout="Table", view="All"):
+        app = open_app(layout, view=view)
         self.assertFalse(app.exception)
         return app
 
@@ -245,17 +246,19 @@ class ReviewScreenTests(unittest.TestCase):
         self.assertFalse(app.exception)
 
     def test_a_job_goes_from_tailored_to_applied(self):
+        self.assertEqual(list(self.open_app(view="To review").dataframe[0].value["Title"]), ["Analytics Engineer"])
         app = self.open_app()  # shows saved jobs without searching
         table = app.dataframe[0].value
         self.assertEqual(dict(zip(table["Title"], table["Status"])),
-                         {"Data Engineer": "Tailored", "Analytics Engineer": "New"})
+                         {"Data Engineer": "Resume ready", "Analytics Engineer": "New"})
         self.assertTrue(any("Tailored summary" in m.value for m in app.markdown))
 
+        self.show(app, "Ready to apply")
         click(app, "Mark as applied")
         record = database.applications()["test-job-1"]
         self.assertEqual((record["status"], record["resume_file"]), ("Applied", self.resume))
         self.assertIsNotNone(record["applied_at"])
-        self.assertEqual(list(app.dataframe[0].value["Title"]), ["Analytics Engineer"])  # done, so out of the way
+        self.assertTrue(any("Nothing ready yet" in i.value for i in app.info))  # done, so out of the way
 
         self.show(app, "Applied")
         self.assertEqual(list(app.dataframe[0].value["Title"]), ["Data Engineer"])
@@ -266,10 +269,10 @@ class ReviewScreenTests(unittest.TestCase):
         database.save_status("test-job-1", "Applied", self.resume)
 
         # It's remembered the next time the app opens
-        self.assertEqual(list(self.open_app().dataframe[0].value["Title"]), ["Analytics Engineer"])
+        self.assertEqual(list(self.open_app(view="Applied").dataframe[0].value["Title"]), ["Data Engineer"])
 
     def test_cards_open_skip_and_apply(self):
-        app = self.open_app("Cards")
+        app = self.open_app("Cards", "Ready to apply")
         self.assertEqual(len(app.dataframe), 0)
         page = " ".join(m.value for m in app.markdown)
         self.assertIn("Resume ready", page)
@@ -281,14 +284,15 @@ class ReviewScreenTests(unittest.TestCase):
         click(app, "Mark as applied")
         self.assertEqual(database.applications()["test-job-1"]["resume_file"], self.resume)
 
-        click(app, "Skip")  # the only card left
+        self.show(app, "To review")
+        click(app, "Skip")  # the only card there
         self.assertEqual(database.applications()["test-job-2"]["status"], "Skipped")
         self.assertTrue(any("No jobs under To review" in i.value for i in app.info))
 
     def test_long_shots_are_hidden_until_asked_for(self):
         database.save_jobs([{**self.jobs[0], "job_id": "senior", "title": "Senior Data Engineer"}])
         self.assertEqual(len(self.open_app().dataframe[0].value), 3)
-        app = open_app(long_shots=False)
+        app = open_app(long_shots=False, view="All")
         self.assertEqual(set(app.dataframe[0].value["Title"]), {"Data Engineer", "Analytics Engineer"})
         self.assertTrue(any("1 long shots hidden" in c.value for c in app.caption))
 
@@ -299,6 +303,97 @@ class ReviewScreenTests(unittest.TestCase):
         self.assertEqual(opens(), 10)
         click(app, "Show more (4 left)")
         self.assertEqual(opens(), 14)
+
+    def test_each_sort_does_what_it_says(self):
+        """Drafts used to be pinned to the top, so "Best match" started with a 43% match."""
+        def job(number, posted):
+            return {**self.jobs[0], "job_id": f"job-{number}", "title": f"Job {number}", "posted_utc": posted}
+        database.save_jobs([job(1, "2026-12-01T00:00:00.000Z"), job(2, "2026-12-03T00:00:00.000Z"),
+                            job(3, "2026-12-02T00:00:00.000Z")])
+        resume_requests.add("job-1")
+        resume_requests.finish(resume_requests.claim_next()["request_id"], "Draft",
+                               {"summary": "S", "was_summary": "S", "bullets": [], "skills": []}, b"x")
+        scores = {"Job 1": 33, "Job 2": 60, "Job 3": 90}
+
+        def fake_match(job, *_):
+            return {"score": scores.get(job["title"]), "level": "Good fit", "years_asked": None, "years_ok": True,
+                    "have": [], "missing_must": [], "missing_nice": []}
+        with mock.patch("matching.match_job", fake_match), \
+                mock.patch("matching.load_my_skills", return_value=({"SQL"}, Path("resume.docx"))):
+            app = self.open_app()
+            self.assertEqual(list(app.dataframe[0].value["Title"])[:3], ["Job 3", "Job 2", "Job 1"])
+            next(r for r in app.radio if r.label == "Sort by").set_value("Newest").run()
+            self.assertEqual(list(app.dataframe[0].value["Title"])[:3], ["Job 2", "Job 3", "Job 1"])
+            self.show(app, "Skipped")  # an empty view mustn't reset the sort
+            self.show(app, "All")
+            self.assertEqual(next(r for r in app.radio if r.label == "Sort by").value, "Newest")
+
+    def test_a_search_keeps_jobs_you_are_working_on(self):
+        app = open_app(view="Ready to apply")
+        app.session_state["jobs"] = [self.jobs[1]]  # a search that didn't find the job with a resume
+        app.run()
+        self.assertEqual(list(app.dataframe[0].value["Title"]), ["Data Engineer"])
+        self.show(app, "To review")
+        self.assertEqual(list(app.dataframe[0].value["Title"]), ["Analytics Engineer"])
+
+    def test_the_table_never_swaps_in_another_job(self):
+        """The next job used to fill the same spot, so a second click marked the wrong one."""
+        app = self.open_app(view="Ready to apply")
+        database.save_status("test-job-2", "Tailored")
+        with mock.patch.object(resume_docx, "resumes_for", return_value=[resume_docx.OUTPUT_FOLDER / self.resume]):
+            app.run()
+            self.assertEqual(len(app.dataframe[0].value), 2)
+            click(app, "Mark as applied")
+            self.assertEqual(len(app.dataframe[0].value), 1)
+            self.assertNotIn("Mark as applied", [button.label for button in app.button])
+        self.assertIn("now under Applied", app.toast[0].value)
+
+    def test_finished_jobs_dont_offer_a_new_draft(self):
+        database.save_status("test-job-1", "Applied", self.resume)
+        app = self.open_app(view="Applied")
+        self.assertNotIn("Tailor my resume", [button.label for button in app.button])
+        click(app, "Move back to review")
+        self.assertIn("now under Ready to apply", app.toast[0].value)
+
+    def test_changing_the_cert_keeps_the_sort(self):
+        app = self.open_app()
+        sort = lambda: next(r for r in app.radio if r.label == "Sort by")
+        cert = lambda: next(s for s in app.selectbox if "cert" in s.label)
+        with mock.patch("matching.load_my_skills", return_value=({"SQL"}, Path("resume.docx"))):
+            app.run()
+            sort().set_value("Newest").run()
+            cert().set_value(cert().options[1]).run()
+            self.assertEqual(sort().value, "Newest")
+            sort().set_value("Biggest cert gain").run()
+            cert().set_value("None").run()
+            self.assertEqual(sort().value, "Best match")
+            self.assertFalse(app.exception)
+
+    def test_an_empty_search_still_shows_ready_jobs(self):
+        app = open_app(view="Ready to apply")
+        app.session_state["jobs"] = []
+        app.run()
+        self.assertTrue(any("No jobs found" in w.value for w in app.warning))
+        self.assertEqual(list(app.dataframe[0].value["Title"]), ["Data Engineer"])
+
+    def test_an_empty_review_list_mentions_hidden_listings(self):
+        with mock.patch("matching.is_teaser", return_value=True):
+            app = self.open_app(view="To review")
+        self.assertTrue(any("1 hidden with" in i.value for i in app.info))
+
+    def test_a_job_moved_back_is_never_hidden(self):
+        database.save_jobs([{**self.jobs[1], "job_id": "senior", "title": "Senior Data Engineer"}])
+        database.save_status("senior", "New")
+        app = open_app(long_shots=False, view="To review")
+        self.assertIn("Senior Data Engineer", list(app.dataframe[0].value["Title"]))
+
+    def test_a_waiting_draft_beats_a_marked_repost(self):
+        database.save_jobs([{**self.jobs[1], "job_id": "repost"}])
+        database.save_status("repost", "New")
+        resume_requests.add("test-job-2")
+        resume_requests.finish(resume_requests.claim_next()["request_id"], "Draft",
+                               {"summary": "S", "was_summary": "S", "bullets": [], "skills": []}, b"x")
+        self.assertEqual(list(self.open_app(view="Drafts").dataframe[0].value["Title"]), ["Analytics Engineer"])
 
     def test_undoing_applied_clears_the_record(self):
         database.save_status("test-job-1", "Applied", self.resume)
