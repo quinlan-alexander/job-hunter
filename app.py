@@ -10,6 +10,7 @@ Step 4: read a job's tailored resume and mark the job Applied or Skipped (see da
 Step 8: ask for a tailored resume, then approve or discard the draft (see resume_requests.py and writer.py).
 """
 
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -122,6 +123,25 @@ def is_long_shot(match):
     return match["level"] == "Reach" or (match["score"] is not None and match["score"] < LONG_SHOT_BELOW)
 
 
+def try_to(action, *args):
+    """Run a button's action, remembering any failure so finish_click can show it next to the button.
+    Streamlit's own error box would be hidden behind the pop-up."""
+    try:
+        action(*args)
+    except Exception:
+        logging.exception("A button in the job details failed")
+        st.session_state["click_failed"] = True
+
+
+def finish_click():
+    """After a button in the job details: redraw the list, which closes the pop-up, unless the click failed."""
+    if st.session_state.pop("click_failed", False):
+        st.error("That didn't work. Try again. If it keeps happening, "
+                 "restart the app (online: Manage app → Reboot), then refresh this page.")
+    else:
+        st.rerun()
+
+
 def mark(job, status):
     """Runs when you click a status button, before the page redraws."""
     database.save_status(job["job_id"], status, st.session_state.get(f"resume_{job['job_id']}"))
@@ -134,8 +154,15 @@ def ask_for_resume(job):
 
 
 def approve_draft(job, request_id):
+    """The job stays open afterwards, because downloading the resume and applying come next."""
     name = resume_requests.approve(request_id, job)
-    st.session_state["just_marked"] = f"Approved. Saved as {name}" if name else "That draft was already handled."
+    if name:
+        st.session_state[f"resume_{job['job_id']}"] = name  # else an older resume you had picked stays picked
+    st.session_state["approved"] = (f"Approved and saved as {name}. Next: download it, open the posting to apply, "
+                                    "then mark the job as applied." if name else "That draft was already handled.")
+    # The pop-up redraws without rerunning the whole page, so refresh what it shows
+    requested.clear()
+    requested.update(resume_requests.by_job())
 
 
 def discard_draft(request_id):
@@ -319,8 +346,16 @@ if sort_by == "Biggest cert gain":
         return points if points is not None else -1  # jobs with no score go last
     rows.sort(key=cert_gain, reverse=True)
 
-# Drafts first, because they're waiting for you
-rows.sort(key=lambda row: not requested.get(row[0]["job_id"], {}).get("drafts"))
+
+def next_step(row):
+    """Jobs waiting for you come first: drafts to review, then ready resumes to apply with."""
+    job_id = row[0]["job_id"]
+    if requested.get(job_id, {}).get("drafts"):
+        return 0
+    return 1 if statuses[job_id] == "Tailored" else 2
+
+
+rows.sort(key=next_step)
 
 # ---------- One job's details ----------
 
@@ -354,11 +389,11 @@ def show_draft(job, request):
         st.markdown("**Skills:** " + safe_markdown(", ".join(draft["skills"])))
         with st.container(horizontal=True):
             if st.button("Approve", key=f"approve_{number}", type="primary", width="stretch",
-                         on_click=approve_draft, args=(job, number)):
-                st.rerun()
+                         on_click=try_to, args=(approve_draft, job, number)):
+                finish_click()
             if st.button("Discard", key=f"discard_{number}", width="stretch",
-                         on_click=discard_draft, args=(number,)):
-                st.rerun()
+                         on_click=try_to, args=(discard_draft, number)):
+                finish_click()
 
 
 def show_tailoring(job):
@@ -377,8 +412,8 @@ def show_tailoring(job):
         st.text_input("What should it focus on? (optional)", key=f"note_{job_id}", max_chars=300,
                       placeholder="Example: focus more on SQL")
         if st.button("Write a new draft" if entry["drafts"] else "Tailor my resume", key=f"tailor_{job_id}",
-                     on_click=ask_for_resume, args=(job,), width="stretch"):
-            st.rerun()
+                     on_click=try_to, args=(ask_for_resume, job), width="stretch"):
+            finish_click()
 
 
 def show_details(job, match):
@@ -414,6 +449,8 @@ def show_details(job, match):
                             f"It would cover: {', '.join(covered) or 'none of your missing skills here'}.")
 
     st.markdown("#### Your resume")
+    if "approved" in st.session_state:
+        st.success(safe_markdown(st.session_state.pop("approved")))
     resumes = {path.name: path for path in resume_docx.resumes_for(job)}
     if resumes:
         names = list(resumes)
@@ -431,20 +468,22 @@ def show_details(job, match):
     st.markdown("#### Apply")
     if job["apply_link"]:
         st.link_button("Open the posting ↗", job["apply_link"], type="primary", width="stretch")
-    # st.rerun() closes the pop-up and redraws the list; the status is already saved by then
+    # The status is already saved by the time finish_click() runs
     if statuses[job_id] in VIEWS["To review"]:
-        if st.button("Mark as applied", on_click=mark, args=(job, "Applied"), key=f"applied_{job_id}", width="stretch"):
-            st.rerun()
-        if st.button("Skip this job", on_click=mark, args=(job, "Skipped"), key=f"skipped_{job_id}", width="stretch"):
-            st.rerun()
+        if st.button("Mark as applied", on_click=try_to, args=(mark, job, "Applied"), key=f"applied_{job_id}",
+                     width="stretch"):
+            finish_click()
+        if st.button("Skip this job", on_click=try_to, args=(mark, job, "Skipped"), key=f"skipped_{job_id}",
+                     width="stretch"):
+            finish_click()
     else:
         if record.get("applied_at"):
             applied_on = datetime.fromisoformat(record["applied_at"]).astimezone()
             sent_note = f" with {record['resume_file']}" if record["resume_file"] else ""
             st.caption(f"Applied {applied_on:%b %d, %Y}{sent_note}")
-        if st.button("Move back to review", on_click=mark, args=(job, "Tailored" if resumes else "New"),
+        if st.button("Move back to review", on_click=try_to, args=(mark, job, "Tailored" if resumes else "New"),
                      key=f"back_{job_id}", width="stretch"):
-            st.rerun()
+            finish_click()
 
     with st.expander("Full job description"):
         if job["required_tech"]:
@@ -479,7 +518,7 @@ def show_card(job, match):
         with st.container(horizontal=True):
             if st.button("Open", key=f"open_{job_id}", type="primary", width="stretch"):
                 # A pop-up, so closing it leaves you at the same place in the list
-                st.dialog(headline(job), width="large")(show_details)(job, match)
+                st.dialog(headline(job), width="large", on_dismiss="rerun")(show_details)(job, match)
             if statuses[job_id] in VIEWS["To review"]:
                 st.button("Skip", key=f"skip_{job_id}", on_click=mark, args=(job, "Skipped"), width="stretch")
 
@@ -548,7 +587,12 @@ if skills_file:
                      hide_index=True, width="stretch")
 
 selected_rows = event.selection.rows
-job, match = rows[selected_rows[0]] if selected_rows else rows[0]
+if selected_rows:
+    job, match = rows[selected_rows[0]]
+else:
+    # Any change to the table clears the selection, so stay on the job you had open while it's still listed
+    job, match = next((row for row in rows if row[0]["job_id"] == st.session_state.get("table_job")), rows[0])
+st.session_state["table_job"] = job["job_id"]
 st.divider()
 st.subheader(headline(job))
 show_details(job, match)

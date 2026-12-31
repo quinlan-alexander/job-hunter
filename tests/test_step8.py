@@ -128,6 +128,50 @@ class RequestTests(test_step4.WordFileTests):
         self.assertEqual(self.latest(other)["status"], "Discarded")
         self.assertNotIn("Draft ready", self.text(self.open_app("Cards")))
 
+    def test_a_failed_approve_says_so_and_can_be_retried(self):
+        resume_requests.add(self.id)
+        self.write(reply(test_step4.draft()))
+        app = self.open_app("Cards")
+        click(app, "Open")
+        # What happened online: the server was still running an older resume_docx.py after an update
+        with mock.patch.object(resume_docx, "new_path", side_effect=AttributeError("new_path")), \
+                self.assertLogs(level="ERROR"):
+            click(app, "Approve")
+        self.assertIn("didn't work", " ".join(error.value for error in app.error))
+        self.assertEqual(self.latest()["status"], "Draft")
+        click(app, "Approve")
+        self.assertFalse(app.error)
+        self.assertEqual(self.latest()["status"], "Approved")
+
+    def test_after_approving_the_job_stays_open_with_the_new_resume_picked(self):
+        older = resume_docx.new_path(self.job)
+        older.parent.mkdir(exist_ok=True)
+        older.write_bytes(next(self.folder.glob("*.docx")).read_bytes())
+        os.utime(older, (1, 1))
+        resume_requests.add(self.id)
+        self.write(reply(test_step4.draft()))
+        app = self.open_app("Cards")
+        click(app, "Open")
+        click(app, "Approve")
+        newest = resume_docx.resumes_for(self.job)[0].name
+        self.assertNotEqual(newest, older.name)
+        self.assertIn("Next: download it", " ".join(message.value for message in app.success))
+        self.assertEqual(next(box for box in app.selectbox if box.label == "Resume for this job").value, newest)
+        self.assertNotIn("Approve", [button.label for button in app.button])
+        click(app, "Mark as applied")
+        self.assertEqual(database.applications()[self.id]["resume_file"], newest)
+
+    def test_approving_in_the_table_stays_on_that_job(self):
+        for job in self.jobs[:2]:
+            resume_requests.add(job["job_id"])
+            self.write(reply(test_step4.draft()))
+        app = self.open_app()
+        opened = app.subheader[-1].value
+        click(app, "Approve")
+        self.assertEqual(app.subheader[-1].value, opened)
+        self.assertNotIn("Approve", [button.label for button in app.button])  # not the other job's draft
+        self.assertIn("Tailored", list(app.dataframe[0].value["Status"])[1])  # ready resumes sit right below drafts
+
     def test_false_claims_never_become_a_draft(self):
         bad = reply(test_step4.draft(bullets=[(1, "Loaded 950,000 records"), (4, "Handled ETL")]))
         resume_requests.add(self.id)
