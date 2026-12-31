@@ -8,6 +8,7 @@ Finished files go in the tailored folder, so the app never mistakes one for your
 
 import copy
 import re
+import unicodedata
 from datetime import date
 
 from docx import Document
@@ -89,6 +90,16 @@ def fill_resume(document, result, master):
 def file_label(job):
     """The part of a resume's file name that says which job it's for."""
     return re.sub(r"[^A-Za-z0-9]+", "_", f"{job['company']}_{job['title']}").strip("_")[:80]
+
+
+def download_name(path, job):
+    """What an employer sees, like Your_Name_Resume_Company.docx. The saved file keeps its own name,
+    because that's how the app matches it to its job."""
+    your_name = next((p.text for p in Document(path).paragraphs if p.text.strip()), "")  # a resume's first line
+    company = re.sub(r"\(.*?\)", "", job["company"])
+    company = re.sub(r"[,\s]+(inc|llc|ltd|corp|corporation)\.?\s*$", "", company, flags=re.IGNORECASE)
+    plain = unicodedata.normalize("NFKD", f"{your_name} Resume {company}").encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Za-z0-9]+", "_", plain).strip("_")[:80].rstrip("_") + ".docx"
 
 
 def resumes_for(job, folder=None):

@@ -211,6 +211,19 @@ class WordFileTests(unittest.TestCase):
         self.assertEqual({p.name for p in resume_docx.resumes_for(job, first.parent)}, {first.name, second.name})
         self.assertEqual(resume_docx.resumes_for({**job, "title": "Data"}, first.parent), [])
 
+    def test_downloads_are_named_for_the_employer(self):
+        path = Path(tempfile.mkdtemp()) / "20260101_x_2.docx"
+        self.addCleanup(lambda: (path.unlink(), path.parent.rmdir()))
+        document = Document()
+        document.add_paragraph("")
+        document.add_paragraph("Zoë Sample")
+        document.save(path)
+        for company, expected in (("Puffco", "Puffco"), ("Snap Inc.", "Snap"), ("Spotter, Inc", "Spotter"),
+                                  ("West Advanced Technologies (WATI)", "West_Advanced_Technologies"),
+                                  ("Mercury Insurance Services, LLC", "Mercury_Insurance_Services"),
+                                  ("Re:Build Manufacturing", "Re_Build_Manufacturing"), ("LTM", "LTM")):
+            self.assertEqual(resume_docx.download_name(path, {"company": company}), f"Zoe_Sample_Resume_{expected}.docx")
+
     def test_rejected_drafts_cannot_be_saved(self):
         with self.assertRaises(ValueError):
             self.save((1, "One"), problems=["Bullet 1: wrong"])

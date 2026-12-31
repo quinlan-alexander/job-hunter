@@ -184,8 +184,8 @@ def approve_draft(job, request_id):
     if name:
         st.session_state[f"resume_{job['job_id']}"] = name  # else an older resume you had picked stays picked
         st.session_state["next_view"] = "Ready to apply"  # where the job is now, so closing it doesn't lose it
-    st.session_state["approved"] = (f"Approved and saved as {name}. Next: download it, open the posting to apply, "
-                                    "then mark the job as applied." if name else "That draft was already handled.")
+    st.session_state["approved"] = ("Approved. Next: download it, open the posting to apply, then mark the job as applied."
+                                    if name else "That draft was already handled.")
     # The pop-up redraws without rerunning the whole page, so refresh what it shows
     requested.clear()
     requested.update(resume_requests.by_job())
@@ -498,8 +498,8 @@ def show_details(job, match):
         show_checklist(job, resume_text)
         with st.expander("Read this resume"):
             st.markdown(safe_markdown(resume_text))
-        st.download_button("Download Word file", resumes[chosen].read_bytes(), file_name=chosen, on_click="ignore",
-                           width="stretch")
+        st.download_button("Download Word file", resumes[chosen].read_bytes(), on_click="ignore",
+                           file_name=resume_docx.download_name(resumes[chosen], job), width="stretch")
     if statuses[job_id] not in FINISHED:  # move it back to review first, or the new draft would be hidden
         show_tailoring(job)
 

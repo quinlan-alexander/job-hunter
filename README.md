@@ -58,6 +58,7 @@ your resume and which certifications would help. A later step adds a tailored re
   (below a 50% match, or titles above your level), which are hidden at first.
 - Pay comes from the listing, or from the description when the listing leaves it out.
 - A job is matched to its resume by file name, so keep the names in the `tailored` folder as they are.
+  Downloads get a name for employers instead: `Your_Name_Resume_Company.docx`.
 - `master_resume.md` holds your confirmed facts and approved bullets. It's the only source the AI may use.
 - `python tailor.py` lists your best saved jobs. `python tailor.py 3` drafts a resume for job 3.
 - Every number, tool and job title is checked against your facts. A draft that fails twice is rejected.
